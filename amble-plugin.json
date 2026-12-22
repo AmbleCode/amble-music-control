@@ -1,6 +1,6 @@
 {
-  "id": "music-editor",
-  "name": "Music editor",
+  "id": "music-control",
+  "name": "Music Control",
   "requirements": { "paseo": ">=0.11.2 <1.0.0", "lyre": ">=0.1.9 <1.0.0" },
   "description": "Write and edit multitrack MIDI songs in the workspace panel, with Amble agents editing the same song.",
   "icon": "assets/icon.png",

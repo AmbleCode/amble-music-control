@@ -1,4 +1,4 @@
-# Amble music editor extension
+# Amble Music Control
 
 An optional add-on, downloaded from Settings > Plugins. It edits a multitrack MIDI song in a main workspace panel
 while the workspace's Amble agent edits the same song through native tools (`get_music_editor`, `apply_music_edit`,

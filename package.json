@@ -1,8 +1,8 @@
 {
-  "name": "amble-music-editor",
+  "name": "amble-music-control",
   "version": "0.1.0",
   "private": true,
-  "description": "Optional music editor for Amble. Agents and the panel edit one shared song.",
+  "description": "Optional Music Control add-on for Amble. Agents and the panel edit one shared song.",
   "license": "Apache-2.0",
   "files": ["amble-plugin.json","index.client.tsx","index.server.ts","client","server","shared","!server/**/*.test.ts","!shared/**/*.test.ts","!client/**/*.test.ts","README.md","LICENSE","LICENSE-signal","NOTICE.md","assets"],
   "type": "module",

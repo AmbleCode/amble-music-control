@@ -1,7 +1,7 @@
 # Music editor add-on: source chosen from Signal and openDAW
 
 - Status: Proposed (2026-12-22). Built on the owner's request to compare, choose and make the plugin. Not released.
-- Scope: Amble Music editor add-on, in its own repository (to be created as `AmbleCode/amble-music-editor` once the owner approves).
+- Scope: Amble Music editor add-on, in its own repository (to be created as `AmbleCode/amble-music-control` once the owner approves).
 - Number: take the next free number in private `docs/adr/` when this is filed (0433 was free on 2026-12-22).
 
 ## Context
