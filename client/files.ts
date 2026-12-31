@@ -2,7 +2,7 @@
 import { useCallback, useRef, useState } from "react";
 import { MAX_MIDI_BYTES, midiToSong, songToMidi } from "../shared/midi";
 import { encodeBase64 } from "../shared/operations";
-import { renderWav } from "./audio/render";
+import { renderAudio, type AudioFormat } from "./audio/render";
 import type { Editor } from "./editor";
 import { canPickSaveFile, download, pickFile, saveFile } from "./platform";
 
@@ -47,10 +47,10 @@ export function useFiles(editor: Editor) {
       handle.current = (await saveFile(null, fileName("mid"), songToMidi(song))) ?? handle.current;
     },
     downloadMidi() { download(fileName("mid"), songToMidi(song), "audio/midi"); },
-    async exportWav() {
+    async exportAudio(format: AudioFormat) {
       setExporting(true);
       try {
-        download(fileName("wav"), await renderWav(song, font, preferences.synth), "audio/wav");
+        download(fileName(format), await renderAudio(format, song, font, preferences.synth), format === "mp3" ? "audio/mpeg" : "audio/wav");
       } catch (error) {
         setNotice((error as Error).message);
       } finally {

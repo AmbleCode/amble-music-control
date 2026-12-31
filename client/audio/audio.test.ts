@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { songToMidi } from "../../shared/midi";
 import { defaultSong } from "../../shared/song";
+import { encodeMp3 } from "./mp3";
 import { encodeWav } from "./render";
 import { buildTimeline, programAt, sustainedEnd } from "./schedule";
 import { findZones, parseSoundFont } from "./sf2";
@@ -78,5 +79,16 @@ describe("bank select", () => {
     expect(buildTimeline(song).notes[0].bank).toBe(8);
     const bytes = [...songToMidi(song)].join(",");
     expect(bytes.indexOf("176,0,8")).toBeLessThan(bytes.indexOf("192,0"));
+  });
+});
+
+describe("MP3", () => {
+  it("writes whole 192 kbps stereo frames for the length of the audio", async () => {
+    const tone = Float32Array.from({ length: 44100 }, (_, i) => Math.sin((2 * Math.PI * 440 * i) / 44100) * 0.5);
+    const mp3 = await encodeMp3([tone, tone], 44100);
+    // MPEG-1 layer III frame header, 192 kbps, 44.1 kHz.
+    expect([mp3[0], mp3[1], mp3[2] & 0xfc]).toEqual([0xff, 0xfb, 0xb0]);
+    expect(mp3.length).toBeGreaterThan(23000);
+    expect(mp3.length).toBeLessThan(27000);
   });
 });

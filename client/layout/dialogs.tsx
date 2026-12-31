@@ -218,6 +218,7 @@ function HelpDialog() {
       {SHORTCUTS.map(([keys, key]) => (
         <Row key={keys}><Text style={{ width: 170, fontSize: 12, color: t.fg3 }}>{keys}</Text><Text style={{ fontSize: 12, color: t.fg }}>{tr(key)}</Text></Row>
       ))}
+      <Text style={{ fontSize: 11, color: t.fg3 }}>MP3 export uses lamejs, from LAME (LGPL-3.0). See NOTICE.md.</Text>
     </Sheet>
   );
 }
@@ -460,7 +461,8 @@ function FileMenu({ files }: { files: Files }) {
       { label: tr("save-song"), hint: "Ctrl+S", disabled: !web, onPress: () => void files.save() },
       { label: tr("save-as"), hint: "Ctrl+Shift+S", disabled: !web, onPress: () => void files.saveAs() },
       { label: tr("download-midi"), disabled: !web, onPress: files.downloadMidi },
-      { label: `${tr("export-audio")} (WAV)`, disabled: !web || files.exporting, onPress: () => void files.exportWav() },
+      { label: `${tr("export-audio")} (WAV)`, disabled: !web || files.exporting, onPress: () => void files.exportAudio("wav") },
+      { label: `${tr("export-audio")} (MP3)`, disabled: !web || files.exporting, onPress: () => void files.exportAudio("mp3") },
     ]} />
   );
 }

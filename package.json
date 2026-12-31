@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Optional Music Control add-on for Amble. Agents and the panel edit one shared song.",
-  "license": "Apache-2.0",
+  "license": "Apache-2.0 AND MIT AND LGPL-3.0-or-later",
   "files": ["amble-plugin.json","index.client.tsx","index.server.ts","client","server","shared","!server/**/*.test.ts","!shared/**/*.test.ts","!client/**/*.test.ts","README.md","LICENSE","LICENSE-signal","NOTICE.md","assets"],
   "type": "module",
   "scripts": { "typecheck": "tsc --noEmit -p tsconfig.json", "test": "vitest run" },

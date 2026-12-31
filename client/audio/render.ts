@@ -1,5 +1,6 @@
-/** Renders the whole song offline and packs it as a 16-bit stereo WAV file. */
+/** Renders the whole song offline and packs it as a 16-bit stereo WAV or an MP3 file. */
 import type { Song } from "../../shared/song";
+import { encodeMp3 } from "./mp3";
 import { channelFor, chase, setControl } from "./player";
 import { audible, buildTimeline } from "./schedule";
 import type { SoundFont } from "./sf2";
@@ -25,7 +26,7 @@ export function encodeWav(channels: readonly Float32Array[], sampleRate: number)
   return new Uint8Array(view.buffer);
 }
 
-export async function renderWav(song: Song, font: SoundFont | null, settings: SynthSettings): Promise<Uint8Array> {
+async function render(song: Song, font: SoundFont | null, settings: SynthSettings): Promise<{ channels: [Float32Array, Float32Array]; rate: number }> {
   const Offline = (globalThis as { OfflineAudioContext?: new (c: number, l: number, r: number) => any }).OfflineAudioContext; // eslint-disable-line @typescript-eslint/no-explicit-any
   if (!Offline) throw new Error("MUSIC_EDITOR_AUDIO_UNAVAILABLE");
   const timeline = buildTimeline(song);
@@ -48,5 +49,12 @@ export async function renderWav(song: Song, font: SoundFont | null, settings: Sy
     synth.start(channels[n.trackIndex], { pitch: n.pitch, velocity: n.velocity, program: n.program, bank: n.bank, isDrums: channelFor(song, n.trackIndex) === 9 }, when)(tickToSeconds(map, n.end));
   }
   const rendered = await ctx.startRendering();
-  return encodeWav([rendered.getChannelData(0), rendered.getChannelData(1)], rate);
+  return { channels: [rendered.getChannelData(0), rendered.getChannelData(1)], rate };
+}
+
+export type AudioFormat = "wav" | "mp3";
+
+export async function renderAudio(format: AudioFormat, song: Song, font: SoundFont | null, settings: SynthSettings): Promise<Uint8Array> {
+  const { channels, rate } = await render(song, font, settings);
+  return format === "mp3" ? encodeMp3(channels, rate) : encodeWav(channels, rate);
 }

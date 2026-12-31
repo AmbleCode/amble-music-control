@@ -7,16 +7,19 @@ Compared with `ryohey/signal` at `5766e521adaab8ec1944695d8e1f6fb8a2a4019a` (MIT
 | | Present | Partial | Missing |
 | --- | --- | --- | --- |
 | Before | 14 | 14 | 84 |
-| After | 93 | 4 | 15 |
+| After | 94 | 3 | 15 |
 
-## Open decisions
+## Owner decisions (2026-12-31)
 
-- **Signal's hosted services** (accounts, cloud songs, sharing): no backend was built.
-- **SoundFont**: Signal's `A320U.sf2` is GPL v2, so it is not bundled. The built-in synthesizer is the default and
-  a user can add their own `.sf2`. Bundling a default sound bank needs a choice and a licence check.
-- **MP3 export**: needs an MP3 encoder such as lamejs (LGPL).
-- **Phone apps**: native iOS and Android have no Web Audio, file picker or Web MIDI, so the panel edits there but
-  does not play, open or save files. Phone-width web browsers do all of these.
+- **Signal's hosted services** (accounts, cloud songs, sharing): skipped.
+- **Default SoundFont**: none. Signal's `A320U.sf2` is GPL v2. The built-in synthesizer is the default and a user
+  can add their own `.sf2`.
+- **MP3 export**: added with lamejs (LGPL), shipped as replaceable source; see `NOTICE.md`.
+
+## Platform limit
+
+Native iOS and Android have no Web Audio, file picker or Web MIDI, so the panel edits there but does not play,
+open or save files. Phone-width web browsers do all of these.
 
 ## Not tested
 
@@ -153,7 +156,7 @@ Compared with `ryohey/signal` at `5766e521adaab8ec1944695d8e1f6fb8a2a4019a` (MIT
 | Open a MIDI file (menu, drag and drop) | `components/RootView/DropZone.tsx` | missing | present |  |
 | Save | `hooks/useSongFile.ts` | partial | present | The song is also stored by the host after every edit |
 | Download as MIDI | `midi/downloadSongAsMidi.ts` | missing | present |  |
-| Export audio | `features/export/lib/encodeAudio.ts` | missing | partial | WAV only; MP3 not built |
+| Export audio (WAV, MP3) | `features/export/lib/encodeAudio.ts` | missing | present | MP3 at 192 kbps with lamejs (LGPL) |
 | Restore work after a crash | `services/AutoSaveService.ts` | present | present | The host stores every edit |
 
 ## Settings
