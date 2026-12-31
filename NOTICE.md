@@ -1,19 +1,25 @@
 # Notice
 
-Music editor is an Amble extension. The server, song model, operations, undo history, agent
+Music Control is an Amble extension. The server, song model, operations, undo history, agent
 tools and playback engine are original Amble code.
 
-## Signal UI port
+## Signal
 
-The panel's UI is a near 1:1 port of the Signal MIDI editor (MIT, `ryohey/signal`, commit
-`af3c0377996ae15494cc3812021ef993eec11ba3`, Copyright (c) 2016 ryohey; full text in
-`LICENSE-signal`), recoloured to the Amble host palette.
+Parts of this add-on are copied or adapted from the Signal MIDI editor (MIT, `ryohey/signal`,
+Copyright (c) 2016 ryohey; full text in `LICENSE-signal`).
 
-What is adapted is layout structure, metrics and the interaction model: top toolbar, track
-list on the left, piano roll with a ruler and measure grid, piano keyboard on the left, a
-velocity lane at the bottom, pencil and select tools, snap-to-grid, edge-drag resize,
-and the published metrics (0.1 px per tick, 16 px key height, 64 px keyboard, 32 px ruler,
-480 ticks per quarter note). It is re-expressed in React Native primitives.
+The first panel was adapted from commit `af3c0377996ae15494cc3812021ef993eec11ba3`. The feature parity
+work was taken from commit `5766e521adaab8ec1944695d8e1f6fb8a2a4019a`.
 
-Nothing is copied verbatim and no Signal runtime is imported. Files adapted:
-`client/geometry.ts`, `client/theme.ts`, `client/layout/*`, `client/ui.tsx`.
+Copied:
+
+- `client/i18n/signal-strings.ts` (Signal's `app/src/localize/localization.ts`)
+- `shared/gm.ts` (General MIDI program and drum kit names; the string type changed)
+- `shared/scale.ts` (scale intervals)
+
+Adapted to React Native, the Amble palette and the shared song model (layout, metrics, interaction and
+behaviour, including keyboard shortcuts): `client/geometry.ts`, `client/theme.ts`, `client/ui.tsx`,
+`client/editor.ts`, `client/files.ts`, `client/layout/*` and the editing operations in `shared/`.
+
+No Signal runtime is imported. No Signal asset is bundled: its `A320U.sf2` SoundFont is licensed under
+GPL v2 and is not included. SoundFonts a user adds stay in that user's browser storage.

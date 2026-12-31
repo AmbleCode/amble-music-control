@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { applyOperation } from "../shared/operations";
 import type { Operation, Song, SongSnapshot } from "../shared/song";
-import { previewOperation } from "./optimistic";
 import { useMusicEditorRpc } from "./rpc";
-import { createSongPlayer } from "./audio/player";
+import { createSongPlayer, type SongPlayer } from "./audio/player";
 
 export interface MusicApi {
   song: Song;
@@ -20,7 +20,19 @@ export interface MusicApi {
   playTick: number | null;
   playing: boolean;
   play(fromTick: number): void;
-  stop(): void;
+  /** Stops and returns where the playhead was, or null when it was not playing. */
+  stop(): number | null;
+  player: SongPlayer;
+}
+
+/** The expected result of an edit, shown until the server answers. Whole-song replacements wait for it. */
+function preview(song: Song, op: Operation): Song {
+  if (op.type === "new_song" || op.type === "import_midi") return song;
+  try {
+    return applyOperation(structuredClone(song), op);
+  } catch {
+    return song;
+  }
 }
 
 const errorCode = (e: unknown) => (e instanceof Error ? e.message.split(":")[0].slice(0, 60) : "MUSIC_EDITOR_ERROR");
@@ -55,7 +67,7 @@ export function useMusicSession(input: { hostId: string; projectId: string; work
 
   const send = useCallback((optimistic: Operation | null, call: (revision: number) => Promise<SongSnapshot>) => {
     const current = latest.current;
-    if (optimistic && current) store({ ...current, song: previewOperation(current.song, optimistic) });
+    if (optimistic && current) store({ ...current, song: preview(current.song, optimistic) });
     setPending((n) => n + 1);
     setError(null);
     chain.current = chain.current.then(async () => {
@@ -86,6 +98,7 @@ export function useMusicSession(input: { hostId: string; projectId: string; work
   useEffect(() => { if (!visible) player.stop(); }, [player, visible]);
 
   const song = snapshot?.song;
+  useEffect(() => { if (song) player.update(song); }, [player, song]);
   const api: MusicApi | null = useMemo(() => {
     if (!snapshot || !song) return null;
     return {
@@ -100,8 +113,9 @@ export function useMusicSession(input: { hostId: string; projectId: string; work
       redo,
       playTick,
       playing: playTick !== null,
-      play: (fromTick) => player.play(latest.current?.song ?? song, fromTick),
+      play: (fromTick: number) => player.play(latest.current?.song ?? song, fromTick),
       stop: () => player.stop(),
+      player,
     };
   }, [apply, error, pending, playTick, player, redo, snapshot, song, undo]);
 

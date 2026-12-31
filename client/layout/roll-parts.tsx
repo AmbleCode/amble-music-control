@@ -1,97 +1,75 @@
-import { useRef, useState } from "react";
-import { Text, View, type GestureResponderEvent } from "react-native";
-import type { Note, Song } from "../../shared/song";
-import { METRICS, gridLines, isBlackKey, pitchName, pitchToY, tickToX, ticksPerBar, velocityToHeight, xToTick, yToVelocity } from "../geometry";
+import { memo, useRef } from "react";
+import { Text, View } from "react-native";
+import { Scale } from "../../shared/scale";
+import type { Song, Track } from "../../shared/song";
+import { useEditor } from "../editor";
+import { METRICS, gridLines, isBlackKey, pitchName, pitchToY } from "../geometry";
 import type { EditorTokens } from "../theme";
-import { withAlpha } from "../theme";
+import { touchStyle } from "./timeline";
 
-export function Keyboard({ t, keyHeight }: { t: EditorTokens; keyHeight: number }) {
+/** Piano keys: press or drag to hear them, long press to select that pitch. */
+export function Keyboard({ keyHeight, width, track }: { keyHeight: number; width: number; track: Track }) {
+  const { t, api, setSelected, setFocus, scale } = useEditor();
+  const held = useRef<{ pitch: number; release(): void; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const top = useRef(0);
+  const stop = () => { if (!held.current) return; held.current.release(); clearTimeout(held.current.timer); held.current = null; };
+  const play = (y: number) => {
+    const pitch = Math.max(0, Math.min(127, METRICS.maxPitch - Math.floor(y / keyHeight)));
+    if (held.current?.pitch === pitch) return;
+    stop();
+    held.current = {
+      pitch,
+      release: api.player.preview(track, pitch),
+      timer: setTimeout(() => { setFocus("notes"); setSelected(new Set(track.notes.filter((n) => n.pitch === pitch).map((n) => n.id))); }, 700),
+    };
+  };
   const rows = [];
   for (let pitch = METRICS.maxPitch; pitch >= 0; pitch--) {
     const black = isBlackKey(pitch);
+    const inScale = scale && Scale.getIntegerNotation(scale.name).includes((pitch - scale.root + 120) % 12);
     rows.push(
-      <View key={pitch} style={{ height: keyHeight, justifyContent: "center", backgroundColor: black ? t.blackKey : t.whiteKey, borderBottomWidth: 1, borderBottomColor: t.border, marginRight: black ? 0 : 0, width: black ? METRICS.keyWidth * 0.64 : METRICS.keyWidth }}>
-        {pitch % 12 === 0 ? <Text numberOfLines={1} style={{ fontSize: 9, color: t.keyInk, textAlign: "right", paddingRight: 4, marginLeft: METRICS.keyWidth * 0.2 }}>{pitchName(pitch)}</Text> : null}
+      <View key={pitch} pointerEvents="none" style={{ height: keyHeight, justifyContent: "center", backgroundColor: black ? t.blackKey : t.whiteKey, borderBottomWidth: 1, borderBottomColor: t.border, width: black ? width * 0.64 : width }}>
+        {inScale ? <View style={{ position: "absolute", left: 4, width: 6, height: 6, borderRadius: 3, backgroundColor: t.accent }} /> : null}
+        {pitch % 12 === 0 ? <Text numberOfLines={1} style={{ fontSize: 9, color: t.keyInk, textAlign: "right", paddingRight: 4 }}>{pitchName(pitch)}</Text> : null}
       </View>,
     );
   }
-  return <View style={{ width: METRICS.keyWidth, backgroundColor: t.whiteKey }}>{rows}</View>;
-}
-
-export function GridBackground({ t, song, width, ppt, keyHeight, grid }: { t: EditorTokens; song: Song; width: number; ppt: number; keyHeight: number; grid: number }) {
-  const { numerator, denominator } = song.timeSignature;
-  // Skip lines that would sit closer than 6 px; bars and beats always stay.
-  const lines = gridLines(0, width / ppt, grid, numerator, denominator).filter((l) => l.kind !== "grid" || grid * ppt >= 6);
-  const colors = { bar: t.gridBar, beat: t.gridBeat, grid: t.gridStep };
-  const rows = [];
-  for (let pitch = METRICS.maxPitch; pitch >= 0; pitch--) {
-    rows.push(<View key={pitch} style={{ position: "absolute", left: 0, right: 0, top: pitchToY(pitch, keyHeight), height: keyHeight, backgroundColor: isBlackKey(pitch) ? t.blackRow : t.whiteRow, borderBottomWidth: pitch % 12 === 0 ? 1 : 0, borderBottomColor: t.gridBeat }} />);
-  }
-  return (
-    <View pointerEvents="none" style={{ position: "absolute", left: 0, top: 0, width, height: (METRICS.maxPitch + 1) * keyHeight }}>
-      {rows}
-      {lines.map((l) => <View key={l.tick} style={{ position: "absolute", left: tickToX(l.tick, ppt), top: 0, bottom: 0, width: 1, backgroundColor: colors[l.kind] }} />)}
-    </View>
-  );
-}
-
-export function Ruler({ t, song, width, ppt, cursor, playTick, onSeek }: { t: EditorTokens; song: Song; width: number; ppt: number; cursor: number; playTick: number | null; onSeek(tick: number): void }) {
-  const { numerator, denominator } = song.timeSignature;
-  const bar = ticksPerBar(numerator, denominator);
-  const every = Math.max(1, Math.ceil(40 / (bar * ppt)));
-  const marks = [];
-  for (let i = 0; i * bar <= width / ppt; i += every) marks.push(i);
-  const seek = (e: GestureResponderEvent) => onSeek(Math.max(0, Math.round(xToTick(e.nativeEvent.locationX, ppt))));
-  return (
-    <View onStartShouldSetResponder={() => true} onResponderGrant={seek} onResponderMove={seek} style={{ width, height: METRICS.rulerHeight, backgroundColor: t.bg1, borderBottomWidth: 1, borderBottomColor: t.border }}>
-      {marks.map((i) => (
-        <View key={i} pointerEvents="none" style={{ position: "absolute", left: tickToX(i * bar, ppt), top: 0, bottom: 0, borderLeftWidth: 1, borderLeftColor: t.gridBar }}>
-          <Text style={{ fontSize: 10, color: t.fg3, paddingLeft: 4, paddingTop: 2 }}>{i + 1}</Text>
-        </View>
-      ))}
-      <View pointerEvents="none" style={{ position: "absolute", left: tickToX(playTick ?? cursor, ppt), top: 0, bottom: 0, width: 2, backgroundColor: t.accent }} />
-    </View>
-  );
-}
-
-/** One bar per note of the active track; drag a bar up or down to set its velocity. */
-export function VelocityLane({ t, notes, selected, width, ppt, color, onCommit }: {
-  t: EditorTokens; notes: readonly Note[]; selected: ReadonlySet<string>; width: number; ppt: number; color: string;
-  onCommit(patches: { id: string; velocity: number }[]): void;
-}) {
-  const H = METRICS.velocityHeight;
-  const [draft, setDraft] = useState<Map<string, number> | null>(null);
-  const pick = (x: number) => {
-    let best: Note | null = null;
-    let bestDist = 7;
-    for (const n of notes) {
-      const d = Math.abs(tickToX(n.tick, ppt) + 2 - x);
-      if (d < bestDist) { best = n; bestDist = d; }
-    }
-    return best;
-  };
-  const setFrom = (e: GestureResponderEvent, target: Note | null) => {
-    if (!target) return;
-    const v = yToVelocity(e.nativeEvent.locationY, H);
-    const ids = selected.has(target.id) ? [...selected] : [target.id];
-    setDraft(new Map(ids.map((id) => [id, v])));
-  };
-  const hit = useRef<Note | null>(null);
   return (
     <View
+      accessibilityLabel="Piano keys"
       onStartShouldSetResponder={() => true}
-      onResponderGrant={(e) => { hit.current = pick(e.nativeEvent.locationX); setFrom(e, hit.current); }}
-      onResponderMove={(e) => setFrom(e, pick(e.nativeEvent.locationX) ?? hit.current)}
-      onResponderRelease={() => { if (draft) onCommit([...draft].map(([id, velocity]) => ({ id, velocity }))); setDraft(null); }}
-      onResponderTerminate={() => setDraft(null)}
-      style={{ width, height: H, backgroundColor: t.rollBg }}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={(e) => { top.current = e.nativeEvent.pageY - e.nativeEvent.locationY; play(e.nativeEvent.locationY); }}
+      onResponderMove={(e) => play(e.nativeEvent.pageY - top.current)}
+      onResponderRelease={stop}
+      onResponderTerminate={stop}
+      style={[{ width, backgroundColor: t.whiteKey }, touchStyle(true)]}
     >
-      {notes.map((n) => {
-        const v = draft?.get(n.id) ?? n.velocity;
-        const h = velocityToHeight(v, H);
-        return <View key={n.id} pointerEvents="none" style={{ position: "absolute", left: tickToX(n.tick, ppt), bottom: 0, width: 4, height: h, backgroundColor: selected.has(n.id) ? t.fg : color, opacity: 0.5 + 0.5 * (v / 127), borderRadius: 1 }} />;
-      })}
-      <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, top: 0, height: 1, backgroundColor: withAlpha(t.fg, 0.1) }} />
+      {rows}
     </View>
   );
+}
+
+export const GridBackground = memo(function GridBackground({ t, song, ppt, keyHeight, step, from, to, scale }: {
+  t: EditorTokens; song: Pick<Song, "timeSignatures">; ppt: number; keyHeight: number; step: number; from: number; to: number; scale: { root: number; name: Scale } | null;
+}) {
+  const notes = scale ? Scale.getIntegerNotation(scale.name) : null;
+  const rows = [];
+  for (let pitch = METRICS.maxPitch; pitch >= 0; pitch--) {
+    const inScale = notes?.includes((pitch - scale!.root + 120) % 12);
+    rows.push(<View key={pitch} style={{ position: "absolute", left: from, width: to - from, top: pitchToY(pitch, keyHeight), height: keyHeight, backgroundColor: inScale ? t.accentSoft : isBlackKey(pitch) ? t.blackRow : t.whiteRow, borderBottomWidth: pitch % 12 === 0 ? 1 : 0, borderBottomColor: t.gridBeat }} />);
+  }
+  return (
+    <View pointerEvents="none" style={{ position: "absolute", left: 0, top: 0, bottom: 0 }}>
+      {rows}
+      <GridLines t={t} song={song} ppt={ppt} step={step} from={from} to={to} />
+    </View>
+  );
+});
+
+export function GridLines({ t, song, ppt, step, from, to, bars }: { t: EditorTokens; song: Pick<Song, "timeSignatures">; ppt: number; step: number; from: number; to: number; bars?: boolean }) {
+  const colors = { bar: t.gridBar, beat: t.gridBeat, grid: t.gridStep };
+  // Lines that would sit closer than 6 px are left out.
+  const lines = gridLines(Math.max(0, from / ppt), to / ppt, step, song.timeSignatures, bars ? Infinity : 6 / ppt).filter((l) => l.tick * ppt >= from);
+  return <>{lines.map((l) => <View key={l.tick} pointerEvents="none" style={{ position: "absolute", left: l.tick * ppt, top: 0, bottom: 0, width: 1, backgroundColor: colors[l.kind] }} />)}</>;
 }

@@ -1,55 +1,32 @@
-import { PPQ, type Song, type Track } from "../../shared/song";
+import type { Song, Track } from "../../shared/song";
+import { barsUntil, barAt } from "../../shared/timing";
+import { audible, buildTimeline, firstAt, programAt, valueAt, type Timeline } from "./schedule";
+import { createSynth, DEFAULT_SYNTH, type AudioCtx, type Channel, type Synth, type SynthSettings } from "./synth";
+import type { SoundFont } from "./sf2";
 import { buildTempoMap, secondsToTick, tickToSeconds, type TempoMap } from "./tempo-map";
 
-// Minimal Web Audio typings: the project builds without the DOM lib.
-interface AudioParamLike {
-  value: number;
-  setValueAtTime(value: number, time: number): unknown;
-  linearRampToValueAtTime(value: number, time: number): unknown;
-  exponentialRampToValueAtTime(value: number, time: number): unknown;
-  setTargetAtTime(value: number, time: number, timeConstant: number): unknown;
-  cancelScheduledValues(time: number): unknown;
+export interface PlayerOptions {
+  metronome: boolean;
+  loop: boolean;
+  /** Whether the built-in synth sounds; off when only external MIDI outputs are wanted. */
+  internal: boolean;
 }
-interface AudioNodeLike {
-  connect(destination: AudioNodeLike): unknown;
-  disconnect(): void;
-}
-interface GainNodeLike extends AudioNodeLike { gain: AudioParamLike }
-interface PannerNodeLike extends AudioNodeLike { pan: AudioParamLike }
-interface OscillatorNodeLike extends AudioNodeLike {
-  type: string;
-  frequency: AudioParamLike;
-  start(when?: number): void;
-  stop(when?: number): void;
-}
-interface BiquadNodeLike extends AudioNodeLike { type: string; frequency: AudioParamLike; Q: AudioParamLike }
-interface AudioBufferLike { getChannelData(channel: number): Float32Array }
-interface BufferSourceLike extends AudioNodeLike {
-  buffer: AudioBufferLike | null;
-  start(when?: number): void;
-  stop(when?: number): void;
-}
-interface AudioContextLike {
-  readonly currentTime: number;
-  readonly sampleRate: number;
-  readonly state: string;
-  readonly destination: AudioNodeLike;
-  resume(): Promise<void>;
-  close(): Promise<void>;
-  createGain(): GainNodeLike;
-  createStereoPanner(): PannerNodeLike;
-  createOscillator(): OscillatorNodeLike;
-  createBiquadFilter(): BiquadNodeLike;
-  createBuffer(channels: number, length: number, sampleRate: number): AudioBufferLike;
-  createBufferSource(): BufferSourceLike;
-}
-type AudioContextCtor = new () => AudioContextLike;
+/** Sends one MIDI message to external devices, `delayMs` from now. */
+export type MidiSink = (bytes: number[], delayMs: number) => void;
 
 export interface SongPlayer {
   play(song: Song, fromTick: number): void;
-  stop(): void;
-  isPlaying(): boolean;
+  /** Takes over an edited song without stopping. */
+  update(song: Song): void;
+  /** Stops and reports where the playhead was. */
+  stop(): number | null;
   subscribe(listener: (tick: number | null) => void): () => void;
+  setOptions(options: Partial<PlayerOptions>): void;
+  setSynth(settings: SynthSettings): void;
+  setSoundFont(font: SoundFont | null): void;
+  setSink(sink: MidiSink | null): void;
+  /** Sounds a key while it is held. Returns the release. */
+  preview(track: Track, pitch: number, velocity?: number): () => void;
   dispose(): void;
 }
 
@@ -57,299 +34,260 @@ const LOOKAHEAD_SECONDS = 0.2;
 const SCHEDULER_INTERVAL_MS = 40;
 const TICK_INTERVAL_MS = 33;
 
-type Family = "piano" | "pluck" | "organ" | "strings" | "lead" | "bass";
-
-interface VoiceSpec {
-  wave: string;
-  attack: number;
-  decay: number;
-  sustain: number;
-  release: number;
-  cutoff: number;
-  detune: boolean;
+export function audioContextCtor(): (new (options?: { sampleRate?: number }) => AudioCtx) | null {
+  const g = globalThis as { AudioContext?: unknown; webkitAudioContext?: unknown };
+  return ((g.AudioContext ?? g.webkitAudioContext) as never) ?? null;
 }
 
-const VOICES: Record<Family, VoiceSpec> = {
-  piano: { wave: "triangle", attack: 0.005, decay: 0.5, sustain: 0.25, release: 0.25, cutoff: 6000, detune: false },
-  pluck: { wave: "sawtooth", attack: 0.003, decay: 0.25, sustain: 0.12, release: 0.12, cutoff: 3000, detune: false },
-  organ: { wave: "square", attack: 0.01, decay: 0.05, sustain: 0.8, release: 0.08, cutoff: 2500, detune: false },
-  strings: { wave: "sawtooth", attack: 0.12, decay: 0.2, sustain: 0.75, release: 0.35, cutoff: 3500, detune: true },
-  lead: { wave: "sawtooth", attack: 0.02, decay: 0.1, sustain: 0.7, release: 0.15, cutoff: 5000, detune: true },
-  bass: { wave: "sawtooth", attack: 0.008, decay: 0.2, sustain: 0.55, release: 0.1, cutoff: 900, detune: false },
-};
-
-export function familyForProgram(program: number): Family {
-  if (program <= 7) return "piano";
-  if (program <= 15) return "pluck"; // chromatic percussion
-  if (program <= 23) return "organ";
-  if (program <= 31) return "pluck"; // guitars
-  if (program <= 39) return "bass";
-  if (program <= 55) return "strings";
-  if (program <= 79) return "lead"; // brass, reeds, pipes
-  if (program <= 87) return "lead";
-  if (program <= 103) return "strings"; // pads, effects
-  if (program <= 111) return "pluck"; // ethnic
-  return "pluck";
+export function channelFor(song: Song, index: number): number {
+  const track = song.tracks[index];
+  if (track.isDrums) return 9;
+  return track.channel ?? [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15][index % 15];
 }
 
-interface ScheduledNote {
-  tick: number;
-  endTick: number;
-  pitch: number;
-  velocity: number;
-  track: Track;
-  chain: GainNodeLike;
+/** Puts one track's controls on its signal path, at `when` or right away. */
+export function setControl(channel: Channel, type: "controller" | "pitchBend", controller: number | undefined, value: number, when: number): void {
+  const set = (param: { setValueAtTime(v: number, t: number): unknown }, v: number) => param.setValueAtTime(v, when);
+  if (type === "pitchBend") set(channel.bend.offset, ((value - 8192) / 8192) * 200);
+  else if (controller === 1) set(channel.modulation.gain, (value / 127) * 60);
+  else if (controller === 7) set(channel.volume.gain, Math.pow(value / 127, 1.5));
+  else if (controller === 10) set(channel.pan.pan, Math.max(-1, Math.min(1, (value - 64) / 63)));
+  else if (controller === 11) set(channel.expression.gain, Math.pow(value / 127, 1.5));
+  else if (controller === 91) set(channel.reverb.gain, value / 127);
+  else if (controller === 93) set(channel.chorus.gain, value / 127);
+  else if (controller === 94) set(channel.delay.gain, value / 127);
+}
+
+/** Sets a channel to everything in effect at a tick, as when the playhead jumps there. */
+export function chase(channel: Channel, track: Track, tick: number, when: number): void {
+  for (const [controller, fallback] of [[1, 0], [7, track.volume], [10, track.pan], [11, 127], [91, 40], [93, 0], [94, 0]] as const) {
+    setControl(channel, "controller", controller, valueAt(track, "controller", controller, tick, fallback), when);
+  }
+  setControl(channel, "pitchBend", undefined, valueAt(track, "pitchBend", undefined, tick, 8192), when);
 }
 
 interface Session {
-  ctx: AudioContextLike;
-  master: GainNodeLike;
-  startAt: number;
-  startSeconds: number;
-  fromTick: number;
+  song: Song;
+  timeline: Timeline;
   map: TempoMap;
-  events: ScheduledNote[];
-  next: number;
-  endSeconds: number;
-  noise: AudioBufferLike;
-  schedulerTimer: ReturnType<typeof setInterval>;
-  tickTimer: ReturnType<typeof setInterval>;
-}
-
-function audibleTracks(song: Song): Track[] {
-  const anySolo = song.tracks.some((t) => t.solo);
-  return song.tracks.filter((t) => (anySolo ? t.solo : !t.mute));
-}
-
-function makeNoise(ctx: AudioContextLike): AudioBufferLike {
-  const length = Math.floor(ctx.sampleRate * 1);
-  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-  const data = buffer.getChannelData(0);
-  let seed = 12345;
-  for (let i = 0; i < length; i++) {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    data[i] = seed / 0x80000000 - 1;
-  }
-  return buffer;
-}
-
-function midiToFreq(pitch: number): number {
-  return 440 * Math.pow(2, (pitch - 69) / 12);
-}
-
-function playMelodic(s: Session, ev: ScheduledNote, when: number, duration: number): void {
-  const { ctx } = s;
-  const spec = VOICES[familyForProgram(ev.track.program)];
-  const peak = Math.max(0.0001, (ev.velocity / 127) * 0.28);
-  const sustainLevel = peak * spec.sustain;
-  const env = ctx.createGain();
-  const filter = ctx.createBiquadFilter();
-  filter.type = "lowpass";
-  filter.frequency.value = Math.min(spec.cutoff + ev.pitch * 20, 12000);
-  filter.Q.value = 0.7;
-  const end = when + Math.max(0.03, duration);
-  env.gain.setValueAtTime(0, when);
-  env.gain.linearRampToValueAtTime(peak, when + spec.attack);
-  const decayEnd = Math.min(when + spec.attack + spec.decay, end);
-  env.gain.linearRampToValueAtTime(decayEnd >= end ? peak : sustainLevel, Math.max(decayEnd, when + spec.attack + 0.001));
-  env.gain.setTargetAtTime(0, end, spec.release / 3);
-  const stopAt = end + spec.release * 2;
-  const freq = midiToFreq(ev.pitch);
-  const oscillators = spec.detune ? [-6, 6] : [0];
-  for (const cents of oscillators) {
-    const osc = ctx.createOscillator();
-    osc.type = spec.wave;
-    osc.frequency.value = freq * Math.pow(2, cents / 1200);
-    osc.connect(filter);
-    osc.start(when);
-    osc.stop(stopAt);
-  }
-  filter.connect(env);
-  env.connect(ev.chain);
-}
-
-function noiseHit(s: Session, ev: ScheduledNote, when: number, length: number, filterType: string, freq: number, level: number): void {
-  const { ctx } = s;
-  const src = ctx.createBufferSource();
-  src.buffer = s.noise;
-  const filter = ctx.createBiquadFilter();
-  filter.type = filterType;
-  filter.frequency.value = freq;
-  filter.Q.value = 0.8;
-  const env = ctx.createGain();
-  const peak = level * (ev.velocity / 127);
-  env.gain.setValueAtTime(peak, when);
-  env.gain.setTargetAtTime(0, when, length / 4);
-  src.connect(filter);
-  filter.connect(env);
-  env.connect(ev.chain);
-  src.start(when);
-  src.stop(when + length * 1.5);
-}
-
-function toneHit(s: Session, ev: ScheduledNote, when: number, fromHz: number, toHz: number, length: number, level: number): void {
-  const { ctx } = s;
-  const osc = ctx.createOscillator();
-  osc.type = "sine";
-  osc.frequency.setValueAtTime(fromHz, when);
-  osc.frequency.exponentialRampToValueAtTime(toHz, when + length * 0.6);
-  const env = ctx.createGain();
-  const peak = level * (ev.velocity / 127);
-  env.gain.setValueAtTime(peak, when);
-  env.gain.setTargetAtTime(0, when, length / 4);
-  osc.connect(env);
-  env.connect(ev.chain);
-  osc.start(when);
-  osc.stop(when + length * 1.5);
-}
-
-function playDrum(s: Session, ev: ScheduledNote, when: number): void {
-  const p = ev.pitch;
-  if (p === 35 || p === 36) toneHit(s, ev, when, 150, 45, 0.3, 0.9);
-  else if (p === 38 || p === 40) { noiseHit(s, ev, when, 0.18, "highpass", 1500, 0.5); toneHit(s, ev, when, 220, 120, 0.1, 0.4); }
-  else if (p === 37 || p === 39) noiseHit(s, ev, when, 0.06, "bandpass", 2000, 0.5);
-  else if (p === 42 || p === 44) noiseHit(s, ev, when, 0.05, "highpass", 7000, 0.3);
-  else if (p === 46) noiseHit(s, ev, when, 0.3, "highpass", 7000, 0.3);
-  else if (p === 41 || p === 43 || p === 45 || p === 47 || p === 48 || p === 50) {
-    const base = 80 + (p - 41) * 18;
-    toneHit(s, ev, when, base * 1.6, base, 0.3, 0.7);
-  } else if (p === 49 || p === 57) noiseHit(s, ev, when, 0.9, "highpass", 5000, 0.35);
-  else if (p === 51 || p === 53 || p === 59) noiseHit(s, ev, when, 0.5, "highpass", 8000, 0.25);
-  else toneHit(s, ev, when, 1800, 1200, 0.04, 0.3);
-}
-
-function getContextCtor(): AudioContextCtor | null {
-  const g = globalThis as unknown as { AudioContext?: AudioContextCtor; webkitAudioContext?: AudioContextCtor };
-  return g.AudioContext ?? g.webkitAudioContext ?? null;
+  channels: Map<string, Channel>;
+  /** Audio time `at` plays song second `seconds`; loop wraps append an entry. */
+  anchors: { at: number; seconds: number }[];
+  from: number;
+  note: number; control: number; click: number;
+  end: number;
+  scheduler: ReturnType<typeof setInterval>;
+  ticker: ReturnType<typeof setInterval>;
 }
 
 export function createSongPlayer(): SongPlayer {
-  let ctx: AudioContextLike | null = null;
+  let synth: Synth | null = null;
   let session: Session | null = null;
   let disposed = false;
+  let font: SoundFont | null = null;
+  let settings = DEFAULT_SYNTH;
+  let sink: MidiSink | null = null;
+  let options: PlayerOptions = { metronome: false, loop: false, internal: true };
   const listeners = new Set<(tick: number | null) => void>();
+  const previews = new Map<string, Channel>();
+  const emit = (tick: number | null) => { for (const l of [...listeners]) l(tick); };
 
-  const emit = (tick: number | null): void => {
-    for (const l of [...listeners]) {
-      try { l(tick); } catch { /* a listener must not break playback */ }
+  const ensure = (): Synth | null => {
+    if (disposed) return null;
+    const Ctor = audioContextCtor();
+    if (!Ctor) return null;
+    if (!synth) synth = createSynth(new Ctor(), () => font, settings);
+    if (synth.ctx.state === "suspended") void synth.ctx.resume().catch(() => undefined);
+    return synth;
+  };
+
+  const anchor = (s: Session) => {
+    const now = synth!.ctx.currentTime;
+    let current = s.anchors[0];
+    for (const a of s.anchors) if (a.at <= now) current = a;
+    return current;
+  };
+  const currentTick = (s: Session) => {
+    const a = anchor(s);
+    return Math.round(secondsToTick(s.map, a.seconds + Math.max(0, synth!.ctx.currentTime - a.at)));
+  };
+
+  const send = (bytes: number[], when: number) => sink?.(bytes, Math.max(0, (when - synth!.ctx.currentTime) * 1000));
+
+  const channelOf = (s: Session, index: number, when: number): Channel => {
+    const track = s.song.tracks[index];
+    let channel = s.channels.get(track.id);
+    if (!channel) {
+      channel = synth!.channel();
+      channel.mute.gain.value = audible(s.song)[index] ? 1 : 0;
+      chase(channel, track, s.from, when);
+      s.channels.set(track.id, channel);
     }
+    return channel;
   };
 
-  const teardown = (): void => {
-    const s = session;
-    if (!s) return;
-    session = null;
-    clearInterval(s.schedulerTimer);
-    clearInterval(s.tickTimer);
-    try {
-      s.master.gain.cancelScheduledValues(s.ctx.currentTime);
-      s.master.gain.setValueAtTime(0, s.ctx.currentTime);
-      s.master.disconnect();
-    } catch { /* already torn down */ }
+  /** Tells external devices each track's program, volume, pan and bend at the start point. */
+  const sendSetup = (s: Session, tick: number, when: number) => {
+    s.song.tracks.forEach((track, i) => {
+      const ch = channelFor(s.song, i);
+      for (const bank of [0, 32]) {
+        const value = valueAt(track, "controller", bank, tick, -1);
+        if (value >= 0) send([0xb0 | ch, bank, value], when);
+      }
+      send([0xc0 | ch, programAt(track, tick)], when);
+      send([0xb0 | ch, 7, valueAt(track, "controller", 7, tick, track.volume)], when);
+      send([0xb0 | ch, 10, valueAt(track, "controller", 10, tick, track.pan)], when);
+      const bend = valueAt(track, "pitchBend", undefined, tick, 8192);
+      send([0xe0 | ch, bend & 0x7f, bend >> 7], when);
+    });
   };
 
-  const currentTick = (s: Session): number => {
-    const seconds = s.startSeconds + Math.max(0, s.ctx.currentTime - s.startAt);
-    return Math.max(s.fromTick, Math.round(secondsToTick(s.map, seconds)));
+  const seekIndexes = (s: Session, tick: number) => {
+    s.note = firstAt(s.timeline.notes, tick);
+    s.control = firstAt(s.timeline.controls, tick);
+    s.click = firstAt(s.timeline.clicks, tick);
   };
 
   const pump = (s: Session): void => {
-    const horizon = s.ctx.currentTime + LOOKAHEAD_SECONDS;
-    while (s.next < s.events.length) {
-      const ev = s.events[s.next]!;
-      const evSeconds = tickToSeconds(s.map, Math.max(ev.tick, s.fromTick));
-      const when = s.startAt + (evSeconds - s.startSeconds);
-      if (when > horizon) break;
-      s.next++;
-      const endSeconds = tickToSeconds(s.map, ev.endTick);
-      const duration = endSeconds - Math.max(evSeconds, tickToSeconds(s.map, ev.tick));
-      const at = Math.max(when, s.ctx.currentTime);
-      if (ev.track.isDrums) playDrum(s, ev, at);
-      else playMelodic(s, ev, at, duration);
+    const horizon = synth!.ctx.currentTime + LOOKAHEAD_SECONDS;
+    for (let guard = 0; guard < 8; guard++) {
+      const last = s.anchors[s.anchors.length - 1];
+      const loop = options.loop && s.song.loop && s.song.loop.end > s.song.loop.start && secondsToTick(s.map, last.seconds) < s.song.loop.end ? s.song.loop : null;
+      const limit = loop ? loop.end : Infinity;
+      const whenOf = (tick: number) => last.at + (tickToSeconds(s.map, tick) - last.seconds);
+      const due = (tick: number) => tick < limit && whenOf(tick) <= horizon;
+      const on = audible(s.song);
+
+      for (; s.control < s.timeline.controls.length && due(s.timeline.controls[s.control].tick); s.control++) {
+        const { tick, trackIndex, event } = s.timeline.controls[s.control];
+        const when = Math.max(whenOf(tick), synth!.ctx.currentTime);
+        if (event.type !== "controller" && event.type !== "pitchBend") continue;
+        setControl(channelOf(s, trackIndex, when), event.type, event.controller, event.value, when);
+        const ch = channelFor(s.song, trackIndex);
+        send(event.type === "pitchBend" ? [0xe0 | ch, event.value & 0x7f, event.value >> 7] : [0xb0 | ch, event.controller ?? 0, event.value], when);
+      }
+      for (; s.note < s.timeline.notes.length && due(s.timeline.notes[s.note].tick); s.note++) {
+        const n = s.timeline.notes[s.note];
+        if (!on[n.trackIndex]) continue;
+        const track = s.song.tracks[n.trackIndex];
+        const when = Math.max(whenOf(n.tick), synth!.ctx.currentTime);
+        const off = Math.max(when + 0.02, whenOf(Math.min(n.end, limit)));
+        if (options.internal) synth!.start(channelOf(s, n.trackIndex, when), { pitch: n.pitch, velocity: n.velocity, program: n.program, bank: n.bank, isDrums: track.isDrums }, when)(off);
+        const ch = channelFor(s.song, n.trackIndex);
+        send([0xc0 | ch, n.program], when);
+        send([0x90 | ch, n.pitch, n.velocity], when);
+        send([0x80 | ch, n.pitch, 0], off - 0.001);
+      }
+      for (; s.click < s.timeline.clicks.length && due(s.timeline.clicks[s.click].tick); s.click++) {
+        const c = s.timeline.clicks[s.click];
+        if (options.metronome) synth!.click(Math.max(whenOf(c.tick), synth!.ctx.currentTime), c.accent);
+      }
+      if (!loop || whenOf(loop.end) > horizon) return;
+      // Wrap: everything from the loop start plays again, back to back.
+      s.anchors.push({ at: whenOf(loop.end), seconds: tickToSeconds(s.map, loop.start) });
+      for (const [id, channel] of s.channels) {
+        const track = s.song.tracks.find((t) => t.id === id);
+        if (track) chase(channel, track, loop.start, whenOf(loop.end));
+      }
+      seekIndexes(s, loop.start);
     }
   };
 
-  const stopInternal = (): void => {
-    if (!session) return;
-    teardown();
+  const endSeconds = (s: Session) => {
+    // Signal plays on for a few bars after the last note.
+    const bars = barsUntil(s.song.timeSignatures, s.timeline.lastTick);
+    const tail = barAt(s.song.timeSignatures, bars[bars.length - 1].end);
+    return tickToSeconds(s.map, Math.max(tail.end, s.from + 1920));
+  };
+
+  const stop = (): number | null => {
+    const s = session;
+    if (!s) return null;
+    const tick = currentTick(s);
+    session = null;
+    clearInterval(s.scheduler);
+    clearInterval(s.ticker);
+    synth?.silence();
+    for (const channel of s.channels.values()) try { channel.pan.disconnect(); } catch { /* gone */ }
+    for (let ch = 0; ch < 16; ch++) { sink?.([0xb0 | ch, 64, 0], 0); sink?.([0xb0 | ch, 123, 0], 0); }
     emit(null);
+    return tick;
   };
 
   return {
     play(song, fromTick) {
-      if (disposed) return;
-      stopInternal();
-      const Ctor = getContextCtor();
-      if (!Ctor) return;
-      if (!ctx) ctx = new Ctor();
-      const c = ctx;
-      if (c.state === "suspended") void c.resume().catch(() => undefined);
-
+      stop();
+      const engine = ensure();
+      if (!engine) return;
+      const from = Math.max(0, Math.round(fromTick));
       const map = buildTempoMap(song.tempos);
-      const start = Math.max(0, Math.floor(fromTick));
-      const master = c.createGain();
-      master.gain.value = 0.8;
-      master.connect(c.destination);
-
-      const events: ScheduledNote[] = [];
-      let lastEnd = 0;
-      for (const track of audibleTracks(song)) {
-        const chain = c.createGain();
-        chain.gain.value = Math.pow(track.volume / 127, 1.5);
-        const pan = c.createStereoPanner();
-        pan.pan.value = Math.max(-1, Math.min(1, (track.pan - 64) / 63));
-        chain.connect(pan);
-        pan.connect(master);
-        for (const n of track.notes) {
-          const endTick = n.tick + n.duration;
-          if (endTick <= start) continue;
-          events.push({ tick: n.tick, endTick, pitch: n.pitch, velocity: n.velocity, track, chain });
-          if (endTick > lastEnd) lastEnd = endTick;
-        }
-      }
-      events.sort((a, b) => Math.max(a.tick, start) - Math.max(b.tick, start) || a.pitch - b.pitch);
-
-      const barTicks = PPQ * 4 * (song.timeSignature.numerator / song.timeSignature.denominator);
-      const endSeconds = tickToSeconds(map, Math.max(lastEnd, start) + barTicks);
-      const startSeconds = tickToSeconds(map, start);
-      const startAt = c.currentTime + 0.06;
-
       const s: Session = {
-        ctx: c, master, startAt, startSeconds, fromTick: start, map, events, next: 0, endSeconds,
-        noise: makeNoise(c),
-        schedulerTimer: setInterval(() => undefined, 1 << 30),
-        tickTimer: setInterval(() => undefined, 1 << 30),
+        song, timeline: buildTimeline(song), map, channels: new Map(), from, note: 0, control: 0, click: 0, end: 0,
+        anchors: [{ at: engine.ctx.currentTime + 0.06, seconds: tickToSeconds(map, from) }],
+        scheduler: setInterval(() => { if (session === s) pump(s); }, SCHEDULER_INTERVAL_MS),
+        ticker: setInterval(() => {
+          if (session !== s) return;
+          const a = anchor(s);
+          if (!options.loop && a.seconds + (engine.ctx.currentTime - a.at) >= s.end) { stop(); return; }
+          emit(currentTick(s));
+        }, TICK_INTERVAL_MS),
       };
-      clearInterval(s.schedulerTimer);
-      clearInterval(s.tickTimer);
-      s.schedulerTimer = setInterval(() => {
-        if (session !== s) return;
-        pump(s);
-      }, SCHEDULER_INTERVAL_MS);
-      s.tickTimer = setInterval(() => {
-        if (session !== s) return;
-        const seconds = s.startSeconds + Math.max(0, s.ctx.currentTime - s.startAt);
-        if (seconds >= s.endSeconds) { stopInternal(); return; }
-        emit(currentTick(s));
-      }, TICK_INTERVAL_MS);
+      s.end = endSeconds(s);
+      seekIndexes(s, from);
       session = s;
+      sendSetup(s, from, s.anchors[0].at);
       pump(s);
-      emit(start);
+      emit(from);
     },
-    stop() { stopInternal(); },
-    isPlaying() { return session !== null; },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
+    update(song) {
+      const s = session;
+      if (!s || s.song === song) return;
+      const tick = currentTick(s);
+      const tempoChanged = JSON.stringify(s.song.tempos) !== JSON.stringify(song.tempos);
+      const resume = Math.max(tick, Math.round(secondsToTick(s.map, anchor(s).seconds + (synth!.ctx.currentTime + LOOKAHEAD_SECONDS - anchor(s).at))));
+      s.song = song;
+      s.timeline = buildTimeline(song);
+      if (tempoChanged) {
+        s.map = buildTempoMap(song.tempos);
+        s.anchors = [{ at: synth!.ctx.currentTime, seconds: tickToSeconds(s.map, tick) }];
+      }
+      // What is already scheduled stays; carry on from the far side of the look-ahead.
+      seekIndexes(s, resume);
+      s.end = endSeconds(s);
+      const on = audible(song);
+      for (const [id, channel] of s.channels) {
+        const i = song.tracks.findIndex((t) => t.id === id);
+        channel.mute.gain.value = i >= 0 && on[i] ? 1 : 0;
+        if (i >= 0) chase(channel, song.tracks[i], tick, synth!.ctx.currentTime);
+      }
+    },
+    stop,
+    subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    setOptions(next) { options = { ...options, ...next }; },
+    setSynth(next) { settings = next; synth?.apply(next); },
+    setSoundFont(next) { font = next; },
+    setSink(next) { sink = next; },
+    preview(track, pitch, velocity = 100) {
+      const engine = ensure();
+      if (!engine) return () => undefined;
+      let channel = previews.get(track.id);
+      if (!channel) { channel = engine.channel(); previews.set(track.id, channel); }
+      const when = engine.ctx.currentTime;
+      chase(channel, track, 0, when);
+      const release = options.internal ? engine.start(channel, { pitch, velocity, program: track.program, bank: valueAt(track, "controller", 0, 0, 0), isDrums: track.isDrums }, when) : null;
+      const ch = track.isDrums ? 9 : (track.channel ?? 0);
+      sink?.([0xc0 | ch, track.program], 0);
+      sink?.([0x90 | ch, pitch, velocity], 0);
+      return () => { release?.(engine.ctx.currentTime); sink?.([0x80 | ch, pitch, 0], 0); };
     },
     dispose() {
       if (disposed) return;
-      stopInternal();
+      stop();
       disposed = true;
       listeners.clear();
-      const c = ctx;
-      ctx = null;
-      if (c) void c.close().catch(() => undefined);
+      synth?.dispose();
+      void synth?.ctx.close().catch(() => undefined);
+      synth = null;
     },
   };
 }

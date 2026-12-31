@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -18,5 +18,20 @@ describe("music editor service", () => {
     expect(s.song.tracks[0].notes[0].pitch).toBe(60);
     s = await svc.redo(scope, s.revision);
     expect(s.song.tracks[0].notes[0].pitch).toBe(72);
+  });
+});
+
+describe("listening state", () => {
+  it("keeps mute out of undo and refuses to overwrite an unreadable song", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "music-"));
+    const svc = createMusicEditorService({ dataDirectory: dir });
+
+    const first = await svc.snapshot(scope);
+    const muted = await svc.apply(scope, first.revision, { type: "set_track", trackId: "t1", mute: true });
+    expect(muted.canUndo).toBe(false);
+    expect((await svc.exportMidi(scope)).fileName).toBe("Untitled song.mid");
+    await mkdir(path.join(dir, "songs"), { recursive: true });
+    await writeFile(path.join(dir, "songs", "p__broken.json"), "not json");
+    await expect(svc.snapshot({ projectId: "p", workspaceId: "broken" })).rejects.toThrow("MUSIC_EDITOR_SONG_UNREADABLE");
   });
 });

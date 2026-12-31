@@ -33,5 +33,5 @@ function Scope({ theme, layout, host, workspaceId, projectId }: MusicEditorPanel
       </View>
     );
   }
-  return <EditorThemeContext.Provider value={theme}><EditorShell api={api} /></EditorThemeContext.Provider>;
+  return <EditorThemeContext.Provider value={theme}><EditorShell api={api} visible={layout.visible !== false} /></EditorThemeContext.Provider>;
 }
