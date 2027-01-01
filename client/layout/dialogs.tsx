@@ -218,7 +218,7 @@ function HelpDialog() {
       {SHORTCUTS.map(([keys, key]) => (
         <Row key={keys}><Text style={{ width: 170, fontSize: 12, color: t.fg3 }}>{keys}</Text><Text style={{ fontSize: 12, color: t.fg }}>{tr(key)}</Text></Row>
       ))}
-      <Text style={{ fontSize: 11, color: t.fg3 }}>MP3 export uses lamejs, from LAME (LGPL-3.0). See NOTICE.md.</Text>
+      <Text style={{ fontSize: 11, color: t.fg3 }}>MP3 export uses lamejs, Copyright (c) Alex Zhukov and the LAME developers, LGPL-3.0. Licence texts: client/vendor/lamejs/COPYING.LESSER and COPYING. See NOTICE.md.</Text>
     </Sheet>
   );
 }
