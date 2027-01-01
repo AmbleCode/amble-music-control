@@ -1,4 +1,4 @@
-import { MAX_NOTES_PER_TRACK, MAX_TICKS, MAX_TRACKS, PPQ, songSchema, type Note, type Song, type Track } from "./song";
+import { MAX_EVENTS_PER_TRACK, MAX_NOTES_PER_TRACK, MAX_TICKS, MAX_TRACKS, PPQ, emptyTrack, songSchema, type Note, type Song, type TimeSignature, type Track, type TrackEvent } from "./song";
 
 /** Largest file midiToSong will look at. */
 export const MAX_MIDI_BYTES = 8 * 1024 * 1024;
@@ -61,8 +61,13 @@ function metaText(type: number, text: string): number[] {
 export function songToMidi(song: Song): Uint8Array {
   const conductor: RawEvent[] = [];
   conductor.push({ tick: 0, order: 0, bytes: metaText(0x03, song.title) });
-  const { numerator, denominator } = song.timeSignature;
-  conductor.push({ tick: 0, order: 0, bytes: [0xff, 0x58, 0x04, numerator, Math.round(Math.log2(denominator)), 24, 8] });
+  for (const { tick, numerator, denominator } of song.timeSignatures) {
+    conductor.push({ tick, order: 0, bytes: [0xff, 0x58, 0x04, numerator, Math.round(Math.log2(denominator)), 24, 8] });
+  }
+  if (song.loop && song.loop.end > song.loop.start) {
+    conductor.push({ tick: song.loop.start, order: 0, bytes: metaText(0x06, "loopStart") });
+    conductor.push({ tick: song.loop.end, order: 0, bytes: metaText(0x06, "loopEnd") });
+  }
   for (const t of song.tempos) {
     const us = Math.min(0xffffff, Math.max(1, Math.round(60_000_000 / t.bpm)));
     conductor.push({ tick: t.tick, order: 0, bytes: [0xff, 0x51, 0x03, (us >>> 16) & 0xff, (us >>> 8) & 0xff, us & 0xff] });
@@ -71,12 +76,19 @@ export function songToMidi(song: Song): Uint8Array {
   const melodicChannels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
   let melodicIndex = 0;
   for (const track of song.tracks) {
-    const channel = track.isDrums ? 9 : melodicChannels[melodicIndex++ % melodicChannels.length]!;
+    const channel = track.isDrums ? 9 : (track.channel ?? melodicChannels[melodicIndex++ % melodicChannels.length]!);
     const ev: RawEvent[] = [];
     ev.push({ tick: 0, order: 0, bytes: metaText(0x03, track.name) });
     ev.push({ tick: 0, order: 2, bytes: [0xb0 | channel, 7, track.volume] });
     ev.push({ tick: 0, order: 2, bytes: [0xb0 | channel, 10, track.pan] });
     ev.push({ tick: 0, order: 2, bytes: [0xc0 | channel, track.program] });
+    for (const e of track.events) {
+      if (e.type === "lyric") ev.push({ tick: e.tick, order: 2, bytes: metaText(0x05, e.text ?? "") });
+      else if (e.type === "program") ev.push({ tick: e.tick, order: 2, bytes: [0xc0 | channel, e.value & 0x7f] });
+      else if (e.type === "pitchBend") ev.push({ tick: e.tick, order: 2, bytes: [0xe0 | channel, e.value & 0x7f, (e.value >> 7) & 0x7f] });
+      // Bank select has to reach a device before the program change it applies to.
+      else ev.push({ tick: e.tick, order: e.controller === 0 || e.controller === 32 ? 1.5 : 2, bytes: [0xb0 | channel, e.controller ?? 0, e.value & 0x7f] });
+    }
     for (const n of track.notes) {
       ev.push({ tick: n.tick, order: 3, bytes: [0x90 | channel, n.pitch, n.velocity] });
       ev.push({ tick: n.tick + n.duration, order: 1, bytes: [0x80 | channel, n.pitch, 0] });
@@ -133,6 +145,7 @@ interface ChannelState {
   pan: number | null;
   active: Map<number, { tick: number; velocity: number }[]>;
   notes: { tick: number; end: number; pitch: number; velocity: number }[];
+  events: Omit<TrackEvent, "id">[];
 }
 
 const DENOMINATORS = [1, 2, 4, 8, 16, 32] as const;
@@ -154,8 +167,9 @@ export function midiToSong(bytes: Uint8Array): Song {
   const scale = (t: number): number => Math.round((t * PPQ) / division);
 
   let title = "";
-  let timeSignature = { numerator: 4, denominator: 4 as (typeof DENOMINATORS)[number] };
-  let sawTimeSignature = false;
+  const signatureByTick = new Map<number, TimeSignature>();
+  let loopStart: number | null = null;
+  let loopEnd: number | null = null;
   const tempoByTick = new Map<number, number>();
   const tracks: Track[] = [];
 
@@ -174,6 +188,7 @@ export function midiToSong(bytes: Uint8Array): Song {
     const cur = new Cursor(bytes, start + length);
     cur.pos = start;
     const channels = new Map<number, ChannelState>();
+    const lyrics: { tick: number; text: string }[] = [];
     let chunkName = "";
     let tick = 0;
     let status = 0;
@@ -181,7 +196,7 @@ export function midiToSong(bytes: Uint8Array): Song {
     const ensure = (ch: number): ChannelState => {
       let s = channels.get(ch);
       if (!s) {
-        s = { program: null, volume: null, pan: null, active: new Map(), notes: [] };
+        s = { program: null, volume: null, pan: null, active: new Map(), notes: [], events: [] };
         channels.set(ch, s);
       }
       return s;
@@ -216,13 +231,19 @@ export function midiToSong(bytes: Uint8Array): Song {
               tempoByTick.set(t, Math.min(400, Math.max(20, Math.round((60_000_000 / us) * 1000) / 1000)));
             }
           }
-        } else if (type === 0x58 && data.length >= 2 && !sawTimeSignature) {
-          sawTimeSignature = true;
+        } else if (type === 0x58 && data.length >= 2) {
           const denom = 2 ** data[1]!;
-          timeSignature = {
-            numerator: Math.min(32, Math.max(1, data[0]!)),
-            denominator: DENOMINATORS.find((d) => d === denom) ?? 4,
-          };
+          const t = scale(tick);
+          if (t <= MAX_TICKS && signatureByTick.size < 256) {
+            signatureByTick.set(t, { tick: t, numerator: Math.min(32, Math.max(1, data[0]!)), denominator: DENOMINATORS.find((d) => d === denom) ?? 4 });
+          }
+        } else if (type === 0x06) {
+          const marker = cleanText(data, 32);
+          if (marker === "loopStart") loopStart = Math.min(MAX_TICKS, scale(tick));
+          else if (marker === "loopEnd") loopEnd = Math.min(MAX_TICKS, scale(tick));
+        } else if (type === 0x05 && lyrics.length < MAX_EVENTS_PER_TRACK) {
+          const text = cleanText(data, 200);
+          if (text && scale(tick) <= MAX_TICKS) lyrics.push({ tick: scale(tick), text });
         }
         continue;
       }
@@ -247,11 +268,20 @@ export function midiToSong(bytes: Uint8Array): Song {
         s.active.set(d1, stack);
       } else if (kind === 0x80 || kind === 0x90) {
         closeNote(s, d1, tick);
-      } else if (kind === 0xc0) {
-        if (s.program === null) s.program = d1;
-      } else if (kind === 0xb0) {
-        if (d1 === 7 && s.volume === null) s.volume = d2;
-        else if (d1 === 10 && s.pan === null) s.pan = d2;
+      } else {
+        const at = Math.min(MAX_TICKS, scale(tick));
+        const push = (event: Omit<TrackEvent, "id">) => { if (s.events.length < MAX_EVENTS_PER_TRACK) s.events.push(event); };
+        // The first value at the start of the song is the track's own setting; later ones are changes.
+        if (kind === 0xc0) {
+          if (at === 0 && s.program === null) s.program = d1;
+          else push({ tick: at, type: "program", value: d1 });
+        } else if (kind === 0xb0) {
+          if (d1 === 7 && at === 0 && s.volume === null) s.volume = d2;
+          else if (d1 === 10 && at === 0 && s.pan === null) s.pan = d2;
+          else push({ tick: at, type: "controller", controller: d1, value: d2 });
+        } else if (kind === 0xe0) {
+          push({ tick: at, type: "pitchBend", value: d1 | (d2 << 7) });
+        }
       }
     }
 
@@ -261,20 +291,22 @@ export function midiToSong(bytes: Uint8Array): Song {
 
     if (channels.size === 0) {
       if (format === 0 || index === 0) { if (!title) title = chunkName; }
-      else if (chunkName && tracks.length < MAX_TRACKS) tracks.push(makeTrack(tracks.length, chunkName, 0, false, 100, 64, []));
+      else if (chunkName && tracks.length < MAX_TRACKS) tracks.push(makeTrack(tracks.length, chunkName, 0, undefined, 100, 64, [], lyrics));
       continue;
     }
     const hasNotes = [...channels.values()].some((c) => c.notes.length > 0);
+    let pendingLyrics = lyrics;
     if (!title && chunkName && (format === 0 || index === 0 || !hasNotes)) title = chunkName;
     const sorted = [...channels.entries()].sort((a, b) => a[0] - b[0]);
     for (const [ch, s] of sorted) {
-      if (format !== 0 && index === 0 && s.notes.length === 0) continue;
+      if (format !== 0 && index === 0 && s.notes.length === 0 && s.events.length === 0) continue;
       if (tracks.length >= MAX_TRACKS) break;
-      if (format === 0 && s.notes.length === 0 && s.program === null) continue;
+      if (format === 0 && s.notes.length === 0 && s.program === null && s.events.length === 0) continue;
       const notes = toNotes(s.notes, scale);
       const base = chunkName && format !== 0 ? chunkName : "";
       const name = sorted.length > 1 || !base ? (base ? `${base} ${ch + 1}` : ch === 9 ? "Drums" : `Track ${tracks.length + 1}`) : base;
-      tracks.push(makeTrack(tracks.length, name.slice(0, 80), s.program ?? 0, ch === 9, s.volume ?? 100, s.pan ?? 64, notes));
+      tracks.push(makeTrack(tracks.length, name.slice(0, 80), s.program ?? 0, ch, s.volume ?? 100, s.pan ?? 64, notes, pendingLyrics, s.events));
+      pendingLyrics = [];
     }
   }
   if (chunkIndex === 0) throw new MidiError("no track chunks");
@@ -283,7 +315,20 @@ export function midiToSong(bytes: Uint8Array): Song {
   if (tempos.length === 0 || tempos[0]!.tick > 0) tempos.unshift({ tick: 0, bpm: tempos[0]?.bpm ?? 120 });
   if (tempos.length > MAX_TEMPOS) tempos.length = MAX_TEMPOS;
 
-  const song = { title: title.slice(0, 120), tempos, timeSignature, tracks };
+  const timeSignatures = [...signatureByTick.values()].sort((a, b) => a.tick - b.tick);
+  if (!timeSignatures.length || timeSignatures[0]!.tick > 0) timeSignatures.unshift({ tick: 0, numerator: 4, denominator: 4 });
+  // One marker alone loops from the start, or to the last note.
+  const lastEnd = tracks.reduce((m, t) => t.notes.reduce((n, x) => Math.max(n, x.tick + x.duration), m), 0);
+  const from = loopStart ?? 0;
+  const to = loopEnd ?? Math.min(MAX_TICKS, lastEnd);
+  const loop = (loopStart !== null || loopEnd !== null) && to > from ? { start: from, end: to } : null;
+
+  // A channel is only kept when export would not pick it anyway.
+  const melodic = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+  let auto = 0;
+  for (const t of tracks) if (t.isDrums || t.channel === melodic[auto++ % melodic.length]) delete t.channel;
+
+  const song = { title: title.slice(0, 120), tempos, timeSignatures: timeSignatures.slice(0, 256), loop, tracks };
   const parsed = songSchema.safeParse(song);
   if (!parsed.success) throw new MidiError(`does not fit the song limits (${parsed.error.issues[0]?.message ?? "unknown"})`);
   return parsed.data;
@@ -302,6 +347,10 @@ function toNotes(raw: { tick: number; end: number; pitch: number; velocity: numb
   return notes;
 }
 
-function makeTrack(index: number, name: string, program: number, isDrums: boolean, volume: number, pan: number, notes: Note[]): Track {
-  return { id: `t${index + 1}`, name: name || `Track ${index + 1}`, program, isDrums, volume, pan, mute: false, solo: false, color: null, notes };
+function makeTrack(index: number, name: string, program: number, channel: number | undefined, volume: number, pan: number, notes: Note[], lyrics: { tick: number; text: string }[], events: Omit<TrackEvent, "id">[] = []): Track {
+  const all = [...events, ...lyrics.map((l) => ({ tick: l.tick, type: "lyric" as const, value: 0, text: l.text }))]
+    .sort((a, b) => a.tick - b.tick)
+    .slice(0, MAX_EVENTS_PER_TRACK)
+    .map((e, i) => ({ id: `e${i + 1}`, ...e }));
+  return emptyTrack(`t${index + 1}`, name || `Track ${index + 1}`, { program, isDrums: channel === 9, ...(channel === undefined ? {} : { channel }), volume, pan, notes, events: all });
 }

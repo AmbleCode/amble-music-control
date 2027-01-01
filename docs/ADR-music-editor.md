@@ -35,6 +35,11 @@ add-on or secures a separate licence; it stays a later option.
 - Local Web Audio playback with a small built-in synth; Standard MIDI File import and export.
 - No AI chat, model picker or provider key in the add-on.
 
+## Update 2026-12-31: Signal feature parity
+
+Owner request: every Signal feature built in. See `signal-parity.md` for the state and the owner decisions. MP3 export uses lamejs (LGPL; see `NOTICE.md`).
+The song now holds controller, pitch bend, program and lyric events, several time signatures and a loop.
+
 ## Not proposed
 
 Audio recording, sample libraries, VST/plugin hosting, cloud songs, community sharing, Firebase.

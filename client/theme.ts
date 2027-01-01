@@ -52,8 +52,10 @@ export function editorTokens(theme: PluginTheme) {
 }
 export type EditorTokens = ReturnType<typeof editorTokens>;
 
-export const LAYOUT = { toolbarHeight: 44, trackListWidth: 220, controlHeight: 26 } as const;
+export const LAYOUT = { trackListWidth: 220, controlHeight: 26, narrow: 640 } as const;
 
 /** Per-track fallback colours; a track's own colour wins. */
 export const TRACK_COLORS = ["#6a9bd8", "#e8a44a", "#8cc79a", "#b48ae0", "#d98f8f", "#5fc4c4", "#d6c35a", "#e07aa8"] as const;
 export const trackColor = (index: number, color: string | null) => color ?? TRACK_COLORS[index % TRACK_COLORS.length];
+/** Choices offered for a track's own colour. */
+export const PICKABLE_COLORS = [...TRACK_COLORS, "#f26d6d", "#f2a26d", "#f2e26d", "#8ef26d", "#6df2c4", "#6dc0f2", "#8a6df2", "#f26dd8"] as const;

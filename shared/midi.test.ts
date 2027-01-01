@@ -6,18 +6,19 @@ function sample(): Song {
   return {
     title: "Round trip",
     tempos: [{ tick: 0, bpm: 100 }, { tick: PPQ * 8, bpm: 140 }],
-    timeSignature: { numerator: 3, denominator: 8 },
+    timeSignatures: [{ tick: 0, numerator: 3, denominator: 8 }],
+    loop: null,
     tracks: [
-      { id: "t1", name: "Lead", program: 40, isDrums: false, volume: 90, pan: 30, mute: false, solo: false, color: null, notes: [
+      { id: "t1", name: "Lead", program: 40, isDrums: false, volume: 90, pan: 30, mute: false, solo: false, color: null, events: [], notes: [
         { id: "n1", tick: 0, duration: PPQ, pitch: 60, velocity: 100 },
         { id: "n2", tick: PPQ, duration: PPQ / 2, pitch: 64, velocity: 80 },
         { id: "n3", tick: PPQ * 2, duration: 1, pitch: 127, velocity: 1 },
       ] },
-      { id: "t2", name: "Kit", program: 0, isDrums: true, volume: 110, pan: 64, mute: false, solo: false, color: null, notes: [
+      { id: "t2", name: "Kit", program: 0, isDrums: true, volume: 110, pan: 64, mute: false, solo: false, color: null, events: [], notes: [
         { id: "n1", tick: 0, duration: 120, pitch: 36, velocity: 127 },
         { id: "n2", tick: 480, duration: 120, pitch: 38, velocity: 100 },
       ] },
-      { id: "t3", name: "Empty", program: 5, isDrums: false, volume: 100, pan: 64, mute: false, solo: false, color: null, notes: [] },
+      { id: "t3", name: "Empty", program: 5, isDrums: false, volume: 100, pan: 64, mute: false, solo: false, color: null, events: [], notes: [] },
     ],
   };
 }

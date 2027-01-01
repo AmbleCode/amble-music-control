@@ -1,58 +1,75 @@
 import { useEffect, useRef } from "react";
-import { ScrollView, View } from "react-native";
-import type { Operation, Track } from "../../shared/song";
-import { METRICS, pitchToY } from "../geometry";
-import type { EditorTokens } from "../theme";
+import { Pressable, ScrollView, Text, View } from "react-native";
+import { gmProgramNames } from "../../shared/gm";
+import { useEditor } from "../editor";
+import { METRICS, contentTicks, pitchToY } from "../geometry";
+import { mergeRefs } from "../platform";
 import { trackColor } from "../theme";
-import type { MusicApi } from "../session";
+import { ControlPane } from "./control-pane";
 import { NoteGrid } from "./note-grid";
-import { GridBackground, Keyboard, Ruler, VelocityLane } from "./roll-parts";
-import type { Tool } from "./toolbar";
+import { GridBackground, Keyboard } from "./roll-parts";
+import { Follower, Ruler, useViewport, useWheelZoom } from "./timeline";
 
-export function PianoRoll({ t, api, track, tool, grid, ppt, keyHeight, width, selected, onSelect, cursor, onSeek }: {
-  t: EditorTokens; api: MusicApi; track: Track; tool: Tool; grid: number; ppt: number; keyHeight: number; width: number;
-  selected: ReadonlySet<string>; onSelect(ids: string[]): void; cursor: number; onSeek(tick: number): void;
-}) {
+export function PianoRoll() {
+  const editor = useEditor();
+  const { t, tr, song, track, trackIndex, narrow, zoomX, zoomY, hidden, step, scale, cursor, api, setDialog } = editor;
   const rulerRef = useRef<ScrollView>(null);
-  const velRef = useRef<ScrollView>(null);
-  const vertRef = useRef<ScrollView>(null);
-  const { tracks } = api.song;
-  const index = tracks.findIndex((x) => x.id === track.id);
-  const color = trackColor(index, track.color);
-  const ghosts = tracks.filter((x) => x.id !== track.id).map((x) => ({ notes: x.notes, color: trackColor(tracks.indexOf(x), x.color) }));
-  const op = (operation: Operation) => api.apply(operation);
+  const laneRef = useRef<ScrollView>(null);
+  const flagsRef = useRef<ScrollView>(null);
+  const vertical = useRef<ScrollView>(null);
+  const size = useRef(400);
+  const ppt = METRICS.pixelsPerTick * zoomX;
+  const keyHeight = Math.round(METRICS.keyHeight * zoomY);
+  const keyWidth = narrow ? 40 : METRICS.keyWidth;
+  const view = useViewport(ppt, [rulerRef, laneRef, flagsRef]);
+  const wheel = useWheelZoom();
+  const width = Math.round(contentTicks(song, Math.max(cursor, api.playTick ?? 0)) * ppt);
 
   // Open centred on the notes (or middle C).
-  const firstPitch = track.notes.length ? track.notes.reduce((s, n) => s + n.pitch, 0) / track.notes.length : 60;
-  useEffect(() => { vertRef.current?.scrollTo({ y: Math.max(0, pitchToY(firstPitch, keyHeight) - 120), animated: false }); }, [track.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const centre = () => {
+    if (!track) return;
+    const pitch = track.notes.length ? track.notes.reduce((s, n) => s + n.pitch, 0) / track.notes.length : track.isDrums ? 42 : 60;
+    vertical.current?.scrollTo({ y: Math.max(0, pitchToY(pitch, keyHeight) - size.current / 2), animated: false });
+  };
+  useEffect(centre, [track?.id, keyHeight]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const sync = (x: number) => { rulerRef.current?.scrollTo({ x, animated: false }); velRef.current?.scrollTo({ x, animated: false }); };
-  const corner = <View style={{ width: METRICS.keyWidth, backgroundColor: t.bg1, borderRightWidth: 1, borderRightColor: t.border }} />;
+  if (!track) return <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}><Text style={{ color: t.fg3, fontSize: 12 }}>{tr("add-track")}</Text></View>;
+  const color = trackColor(trackIndex, track.color);
+  const ghosts = song.tracks.map((x, i) => ({ id: x.id, notes: x.notes, color: trackColor(i, x.color) })).filter((x) => x.id !== track.id && !hidden.has(x.id));
+  const corner = <View style={{ width: keyWidth, backgroundColor: t.bg1, borderRightWidth: 1, borderRightColor: t.border }} />;
+  const programs = track.events.filter((e) => e.type === "program");
   return (
-    <View style={{ flex: 1, minWidth: 0, backgroundColor: t.rollBg }}>
+    <View ref={mergeRefs(wheel)} style={{ flex: 1, minWidth: 0, backgroundColor: t.rollBg }}>
       <View style={{ flexDirection: "row", height: METRICS.rulerHeight }}>
         {corner}
-        <ScrollView ref={rulerRef} horizontal scrollEnabled={false} showsHorizontalScrollIndicator={false} style={{ flex: 1 }}>
-          <Ruler t={t} song={api.song} width={width} ppt={ppt} cursor={cursor} playTick={api.playTick} onSeek={onSeek} />
-        </ScrollView>
+        <Follower innerRef={rulerRef}><Ruler width={width} ppt={ppt} from={view.from} to={view.to} /></Follower>
       </View>
-      <ScrollView ref={vertRef} style={{ flex: 1 }}>
+      {programs.length ? (
+        <View style={{ flexDirection: "row", height: 18 }}>
+          {corner}
+          <Follower innerRef={flagsRef}>
+            <View style={{ width, height: 18 }}>
+              {programs.map((e) => (
+                <Pressable key={e.id} accessibilityLabel="Instrument change" onPress={() => setDialog({ kind: "instrument", trackId: track.id, eventId: e.id })} style={{ position: "absolute", left: e.tick * ppt, height: 16, paddingHorizontal: 4, borderRadius: 4, backgroundColor: t.accentSoft }}>
+                  <Text numberOfLines={1} style={{ fontSize: 10, color: t.fg }}>{tr(gmProgramNames[e.value] ?? "", gmProgramNames[e.value])}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </Follower>
+        </View>
+      ) : null}
+      <ScrollView ref={vertical} style={{ flex: 1 }} onLayout={(e) => { size.current = e.nativeEvent.layout.height; centre(); }}>
         <View style={{ flexDirection: "row" }}>
-          <Keyboard t={t} keyHeight={keyHeight} />
-          <ScrollView horizontal scrollEventThrottle={16} onScroll={(e) => sync(e.nativeEvent.contentOffset.x)} style={{ flex: 1 }}>
+          <Keyboard keyHeight={keyHeight} width={keyWidth} track={track} />
+          <ScrollView ref={view.ref} horizontal scrollEventThrottle={16} onScroll={view.onScroll} onLayout={(e) => view.onWidth(e.nativeEvent.layout.width)} style={{ flex: 1 }}>
             <View style={{ width, height: (METRICS.maxPitch + 1) * keyHeight }}>
-              <GridBackground t={t} song={api.song} width={width} ppt={ppt} keyHeight={keyHeight} grid={grid} />
-              <NoteGrid t={t} track={track} ghosts={ghosts} color={color} tool={tool} ppt={ppt} keyHeight={keyHeight} grid={grid} width={width} selected={selected} cursor={cursor} playTick={api.playTick} onSelect={onSelect} onOperation={op} />
+              <GridBackground t={t} song={song} ppt={ppt} keyHeight={keyHeight} step={step} from={Math.max(0, view.from)} to={Math.min(width, view.to)} scale={scale} />
+              <NoteGrid track={track} ghosts={ghosts} color={color} ppt={ppt} keyHeight={keyHeight} width={width} from={view.from} to={view.to} />
             </View>
           </ScrollView>
         </View>
       </ScrollView>
-      <View style={{ flexDirection: "row", height: METRICS.velocityHeight, borderTopWidth: 1, borderTopColor: t.border }}>
-        {corner}
-        <ScrollView ref={velRef} horizontal scrollEnabled={false} showsHorizontalScrollIndicator={false} style={{ flex: 1 }}>
-          <VelocityLane t={t} notes={track.notes} selected={selected} width={width} ppt={ppt} color={color} onCommit={(notes) => op({ type: "update_notes", trackId: track.id, notes })} />
-        </ScrollView>
-      </View>
+      <ControlPane track={track} scrollRef={laneRef} keyWidth={keyWidth} width={width} ppt={ppt} from={view.from} to={view.to} color={color} height={narrow ? 120 : 144} />
     </View>
   );
 }
